@@ -23,6 +23,7 @@ public static class InMatchInputHistory
 {
     // actual class statics for the plugin
     private static InputHistoryClass? s_inputHistoryModule;
+    private static bool _isInitialized;
     private static int _isUnloaded;
     private static int _hudCallbacksRegistered;
     public static readonly string DirectoryPath = Path.Combine("reframework", "data", "SF6_InMatchInputHistory");
@@ -34,6 +35,7 @@ public static class InMatchInputHistory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void InitializePlugin()
     {
+        _isInitialized = true;
         // Logging stuff
         API.LogLevel = 0;
         API.LogInfo("Loading InMatchInputHistory C# plugin...");
@@ -58,6 +60,7 @@ public static class InMatchInputHistory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void UnloadPlugin()
     {
+        _isInitialized = false;
         CoreLifecycle.OnCoreUnloading -= PluginExitPoint;
         GameSingletonManager.UnregisterOptionManager(ConfigOptionsMenu.Init, ConfigOptionsMenu.Unload);
         Volatile.Write(ref _hudCallbacksRegistered, 0);
@@ -139,6 +142,7 @@ public static class InMatchInputHistory
     [PluginEntryPoint]
     public static void PluginEntryPoint()
     {
+        _isInitialized = false;
         Volatile.Write(ref _isUnloaded, 0);
         Volatile.Write(ref _hudCallbacksRegistered, 0);
         var currentALC = AssemblyLoadContext.GetLoadContext(Assembly.GetExecutingAssembly());
@@ -150,7 +154,15 @@ public static class InMatchInputHistory
 
         currentALC.Resolving += OnResolvingCore;
 
-        InitializePlugin();
+        try
+        {
+            InitializePlugin();
+        }
+        catch (Exception ex)
+        {
+            API.LogError($"[InMatchInputHistory] Failed to initialize plugin: {ex.Message}");
+            currentALC.Resolving -= OnResolvingCore;
+        }
     }
 
     [PluginExitPoint]
@@ -158,14 +170,15 @@ public static class InMatchInputHistory
     {
         if (Interlocked.Exchange(ref _isUnloaded, 1) == 1) return;
 
-        try
-        {
-            UnloadPlugin();
-        }
-        catch (Exception ex)
-        {
-            API.LogError($"Exception during PluginExitPoint: {ex}");
-        }
+        if (_isInitialized)
+            try
+            {
+                UnloadPlugin();
+            }
+            catch (Exception ex)
+            {
+                API.LogError($"Exception during PluginExitPoint: {ex}");
+            }
 
         try
         {
@@ -179,19 +192,29 @@ public static class InMatchInputHistory
         }
     }
 
-    private static Assembly OnResolvingCore(AssemblyLoadContext context, AssemblyName assemblyName)
+    private static Assembly? OnResolvingCore(AssemblyLoadContext context, AssemblyName assemblyName)
     {
         if (assemblyName.Name == "00_SF6PluginCore")
             // Search all AssemblyLoadContexts to find where REFramework loaded the Core plugin
             foreach (var alc in AssemblyLoadContext.All)
             foreach (var loadedAssembly in alc.Assemblies)
                 if (loadedAssembly.GetName().Name == "00_SF6PluginCore")
+                {
+                    var required = assemblyName.Version;
+                    var loaded = loadedAssembly.GetName().Version;
+                    if (required != null && loaded != null &&
+                        (loaded.Major != required.Major || loaded.Minor < required.Minor))
+                    {
+                        API.LogError(
+                            $"[InMatchInputHistory] Incompatible 00_SF6PluginCore version: requires {required.Major}.{required.Minor}+ (same major version), found {loaded.Major}.{loaded.Minor}.{loaded.Build}. Please update SF6 Plugin Core.");
+                        return null;
+                    }
+
                     return loadedAssembly;
+                }
 
         API.LogError(
-            $"Failed to resolve assembly: {assemblyName.Name}. Ensure that the SF6_Plugin_Core is loaded and accessible.");
-#pragma warning disable CS8603 // Possible null reference return.
+            $"Failed to resolve assembly: {assemblyName.Name}. Ensure that 00_SF6PluginCore is loaded and accessible.");
         return null; // Let default resolution fail if not found
-#pragma warning restore CS8603 // Possible null reference return.
     }
 }
